@@ -1,0 +1,4 @@
+interface:
+  display_name: "osu! Aim Review"
+  short_description: "Compare osu! replays with handcam motion in English video"
+  default_prompt: "Use $osu-aim-review to examine these osu! plays and make an English review video with the handcam overlay where available."
