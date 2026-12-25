@@ -1,0 +1,5 @@
+numpy>=1.26
+scipy>=1.11
+av>=16
+opencv-python-headless>=4.9
+cairocffi>=1.7
