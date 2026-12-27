@@ -1,6 +1,6 @@
 ---
 name: osu-aim-review
-description: Analyze osu!standard replays for aim-assist patterns, compare replay motion with a mouse or pen handcam, and render English replay reviews, drift-compensated liveplays and blind comparisons.
+description: Review osu!standard replays for possible aim assist, compare mouse or pen handcam motion with replay samples, check sync and pixel-grid assumptions, score blind predictions, and render English replay reviews or drift-compensated liveplays.
 ---
 
 # osu! Aim Review
@@ -21,7 +21,12 @@ Use the evidence available for this play. Render in English by default, includin
 3. **Several plays.** Use [series assembly](references/series.md) for consistent episode numbering, an opening guide, chapters and a summary. Keep original predictions separate from any later reveal.
 4. **No replay.** A camera and screen recording allow a visual alignment check. Explain the frame-rate limit. Never present cursor positions extracted from a video as replay samples.
 
-For blind tests, start every analysis with `--blind`. Record selection criteria, uncertainty and predictions before reading mod fields, scores, labels or footage that gives away the answer. Keep any prediction that turns out to be wrong. An export may omit mods present in a local score. Verify the exact attempt by chart, time and input sequence. Distinguish saved settings from client defaults.
+## Check what the evidence supports
+
+- **Blind review.** Follow [blind evaluation](references/evaluation.md) before opening files. Have a curator separate identifying names, score details, settings, reference logs and revealing footage. Use `--blind` on every `analyze.py` run. If you already know a label, disclose that. Freeze selection criteria, exclusions, timing tolerance, calls, uncertainty and marks before the reveal. Respect any ban on inspecting scores.
+- **Replay.** Use `grid.csv` only with a verified mouse viewport and a supported pre-play baseline. Compare step counts, within-jump differences and similar lengths. Check missing samples, duplicate timestamps, camera cuts and clock stalls before interpreting abrupt movement. A replay alone cannot identify the cause of a clock discrepancy or reconstruct raw input.
+- **Handcam.** Check held-out agreement, then compare near-press gaps with matched controls. Report how many pairs survive every clock shift in `motion.json`. If the directional median touches or crosses zero, say that direction is unresolved. Treat missing coverage as unavailable. Keep the same transform for calibration checks, analysis and video.
+- **After an authorized reveal.** Verify the exact attempt by chart, timing and input sequence. Exports can omit settings. Mark unverifiable labels unknown. Separate enabled settings, observed events and events with recorded samples. Score the frozen calls with `evaluate.py`. Include wrong predictions, abstentions, missing attempts and extra time marks. Never relabel a play from its motion.
 
 ## Deliver the review
 

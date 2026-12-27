@@ -17,3 +17,17 @@ demo/
 *.wav
 *.realm*
 *.csv
+*.jsonl
+*.npz
+*.npy
+*.log
+*.onnx
+*.pt
+*.pth
+predictions.json
+labels.json
+playlist.json
+motion.json
+summary.json
+private/
+recordings/
