@@ -136,7 +136,16 @@ def replay(path, blind, warnings):
     mask = int.from_bytes(raw_mods, "little")
     mods = {
         s: {}
-        for bit, s in [(2, "EZ"), (16, "HR"), (64, "DT"), (256, "HT"), (512, "NC")]
+        for bit, s in [
+            (2, "EZ"),
+            (16, "HR"),
+            (64, "DT"),
+            (128, "RX"),
+            (256, "HT"),
+            (512, "NC"),
+            (2048, "AT"),
+            (8192, "AP"),
+        ]
         if mask & bit
     }
     unsupported = bool(mask & ((1 << 21) | (1 << 30)))
@@ -369,14 +378,15 @@ def points_at(t, xy, times):
     return np.stack([np.interp(times, t, col) for col in xy.T], axis=-1)
 
 
-def grid(t, xy, steps, obs, T, jump, screen, warnings):
+def grid(t, xy, steps, obs, T, jump, screen, warnings, trace=None):
     """Treat a pixel lattice as a hypothesis, not a device or assistance detector."""
     px = screen[1] / 480
     delta = np.diff(xy, prepend=xy[:1], axis=0) * px
     residual = np.max(np.abs(delta - np.rint(delta)), axis=1)
     meaningful = (steps > 0) & (steps <= 40)
-    valid = meaningful & (distance(delta) > 5)
-    control = meaningful & (distance(delta) > 0.5) & (t >= T[0] - 1200) & (t < T[0] - 350)
+    stride = distance(delta)
+    valid = meaningful & (stride > 5)
+    control = meaningful & (stride > 0.5) & (t >= T[0] - 1200) & (t < T[0] - 350)
     n = int(control.sum())
     supported = n >= 20 and np.mean(residual[control] <= 0.01) >= 0.95
     if not supported:
@@ -385,8 +395,18 @@ def grid(t, xy, steps, obs, T, jump, screen, warnings):
         )
     idx = np.searchsorted(T, t)
     q = np.clip(idx, 0, len(T) - 1)
-    first = valid & (idx < len(T)) & jump[q] & (t >= T[q - 1] + 20) & (t < T[q - 1] + 60)
-    last = valid & (idx < len(T)) & jump[q] & (t >= T[q] - 40) & (t < T[q])
+    in_jump = valid & (idx < len(T)) & jump[q]
+    first = in_jump & (t >= T[q - 1] + 20) & (t < T[q - 1] + 60)
+    last = in_jump & (t >= T[q] - 40) & (t < T[q])
+    # Crossing is a change between observed endpoints. Never extrapolate the path.
+    inside = in_jump & (t - steps >= T[q - 1])
+    centers = np.array([[o["x"], o["y"]] for o in obs])
+    radii = np.array([o["radius"] for o in obs])
+    prev = np.roll(xy, 1, axis=0)
+    outgoing = inside & (distance(prev - centers[q - 1]) <= radii[q - 1])
+    outgoing &= distance(xy - centers[q - 1]) > radii[q - 1]
+    incoming = inside & (distance(prev - centers[q]) > radii[q])
+    incoming &= distance(xy - centers[q]) <= radii[q]
     linear = np.zeros(len(t), dtype=bool)
     for o in obs:
         if o.get("straight") and o["object_ms"] + o["span"] <= t[-1]:
@@ -401,17 +421,41 @@ def grid(t, xy, steps, obs, T, jump, screen, warnings):
         high = int(np.count_nonzero(mask & off))
         return {"n": count, "off": high, "fraction": round(high / count, 5) if count else None}
 
+    linear &= valid
+    phases = {"early": first, "late": last, "exit": outgoing, "entry": incoming, "linear": linear}
+    # A busy interval should not determine the entire comparison.
+    bins = np.stack(
+        [np.bincount(q[m], minlength=len(T)) for m in (first, first & off, last, last & off)],
+        axis=1,
+    )
+    both = bins[(bins[:, 0] > 0) & (bins[:, 2] > 0)]
+    contrast = both[:, 3] / both[:, 2] - both[:, 1] / both[:, 0]
+    if trace is not None:
+        keep = np.flatnonzero(control | in_jump | linear)
+        trace.update(
+            sample_index=keep,
+            t_ms=t[keep],
+            dt_ms=steps[keep],
+            jump_object_index=np.where(in_jump[keep], q[keep] + 1, 0),
+            length_px=stride[keep],
+            residual_px=residual[keep],
+            off=off[keep].astype(int),
+            preplay=control[keep].astype(int),
+            **{key: mask[keep].astype(int) for key, mask in phases.items()},
+        )
     result = {
         "px_per_osu": px,
         "supported": bool(supported),
         "preplay_n": n,
         "preplay_within_001": int(np.count_nonzero(control & (residual <= 0.01))),
-        "early": measure(first),
-        "late": measure(last),
-        "linear": measure(linear & valid),
+        **{key: measure(mask) for key, mask in phases.items()},
+        "paired_jumps": len(both),
+        "late_minus_early_per_jump": describe(contrast) if supported else None,
+        "same_length_60_90px": {
+            key: measure(mask & (stride >= 60) & (stride < 90)) for key, mask in phases.items()
+        },
     }
-    bins = [np.bincount(q[m], minlength=len(T)) for m in (first, first & off, last, last & off)]
-    return result, np.stack(bins, axis=1)
+    return result, bins
 
 
 def recommendations(rows):
@@ -432,7 +476,7 @@ def recommendations(rows):
     return [o["t_ms"] for o in selected]
 
 
-def analyse(opts):
+def analyse(opts, grid_trace=None):
     warnings = []
     digest, a, mods, unsupported = replay(opts.input, opts.blind, warnings)
     rate = 1.0
@@ -522,7 +566,9 @@ def analyse(opts):
     counts["pairs"] = int(jump.sum())
     grid_values = None
     if opts.mouse_grid:
-        summary["mouse_grid"], grid_values = grid(t, xy, dt, active, T, jump, opts.screen, warnings)
+        summary["mouse_grid"], grid_values = grid(
+            t, xy, dt, active, T, jump, opts.screen, warnings, grid_trace
+        )
     if not len(down):
         warnings.append("No action rising edges. Cannot associate clicks with targets.")
         return summary, a, obs, rows
@@ -656,10 +702,11 @@ def main():
     if args.area and not all(0 < x <= 10000 for x in args.area):
         p.error("Invalid tablet area")
     try:
-        summary, a, obs, rows = analyse(args)
+        trace = {}
+        summary, a, obs, rows = analyse(args, trace)
         out = args.out
         out.mkdir(exist_ok=True, parents=True)
-        names = ["summary.json", "replay.csv", "objects.csv", "jumps.csv"]
+        names = ["summary.json", "replay.csv", "objects.csv", "jumps.csv", "grid.csv"]
         require(
             not any((out / n).exists() for n in names),
             "Analysis files already exist. Choose a fresh directory.",
@@ -673,6 +720,11 @@ def main():
                 w = csv.DictWriter(f, fields, extrasaction="ignore")
                 w.writeheader()
                 w.writerows(values)
+        if trace:
+            with (out / "grid.csv").open("x", newline="", encoding="utf8") as f:
+                w = csv.writer(f)
+                w.writerow(trace)
+                w.writerows(zip(*trace.values(), strict=True))
         with (out / "summary.json").open("x", encoding="utf8") as f:
             json.dump(summary, f, ensure_ascii=False, allow_nan=False, indent=2)
         print(

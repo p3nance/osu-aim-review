@@ -48,6 +48,68 @@ def quantiles(v):
     }
 
 
+def projection(residual, direction):
+    norm = length(direction)
+    return np.divide(
+        (residual * direction).sum(axis=-1),
+        norm,
+        out=np.full(norm.shape, np.nan),
+        where=norm > 1e-6,
+    )
+
+
+def sign_check(values):
+    """Sensitivity to the tested shifts only. No statistical significance implied."""
+    if not values or any(v is None for v in values):
+        return "unavailable"
+    if min(values) > 0:
+        return "positive"
+    if max(values) < 0:
+        return "negative"
+    return "touches_or_crosses_zero"
+
+
+def sweep(tm, step, rate, pos, playable, p, matrix, dy, centers, paired, controls):
+    """Move the whole replay clock. Keep the camera exposures, transform and pairs fixed."""
+    shifts = sorted({0.0, -5.0, 5.0, -round(step * 500, 6), round(step * 500, 6)})
+    common = np.ones(len(paired), dtype=bool)
+    cases = []
+    half_min = np.full(len(tm), np.inf)
+    for shift in shifts:
+        times = tm + shift * rate
+        supported = playable(times)
+        xy = pos(times)
+        residual = (xy - xy[p]) @ matrix - dy
+        gap = length(residual)
+        if shift == 0 or abs(shift) == round(step * 500, 6):
+            half_min = np.minimum(half_min, np.where(supported, gap, np.nan))
+        direction = (centers[paired] - xy[p[paired]]) @ matrix
+        toward = projection(residual[paired], direction)
+        common &= supported[paired] & supported[controls] & np.isfinite(toward)
+        cases.append((shift, gap[paired] - gap[controls], toward))
+    rows = [
+        {
+            "replay_shift_ms": shift,
+            "paired_difference": quantiles(diff[common]),
+            "toward_target": quantiles(toward[common]),
+        }
+        for shift, diff, toward in cases
+    ]
+    return (
+        {
+            "nominal_pairs": len(paired),
+            "common_pairs": int(common.sum()),
+            "paired_difference_sign": sign_check(
+                [r["paired_difference"]["median_px"] for r in rows]
+            ),
+            "toward_target_sign": sign_check([r["toward_target"]["median_px"] for r in rows]),
+            "scenarios": rows,
+        },
+        half_min,
+        set(paired[common]),
+    )
+
+
 def compute(a):
     data = a.analysis
     names = ("motion.csv", "presses.csv", "motion.json")
@@ -63,6 +125,7 @@ def compute(a):
     one = np.r_[np.diff(rt) > 0, True]
     rx = np.c_[r["x"], r["y"]][one]
     rt = rt[one]
+    require(len(rt) >= 2 and np.isfinite(rx).all(), "Need finite replay positions over time")
     h = np.genfromtxt(a.tracks, delimiter=",", names=True, encoding="utf-8-sig", ndmin=1)
     if "duplicate" in h.dtype.names:
         h = h[h["duplicate"] == 0]
@@ -94,31 +157,34 @@ def compute(a):
     select &= (
         (window >= 0.53 * a.window_ms / 1000) & (window <= 1.47 * a.window_ms / 1000) & (p < z)
     )
-    select &= (clock[p] >= rt[0]) & (clock <= rt[-1])
     obj = rows(data / "objects.csv")
+
+    # Open exclusion intervals allow a window to end on the last real sample before a gap.
+    dropped = np.flatnonzero(np.diff(rt) > max(48, 3.5 * np.median(np.diff(rt))))
+    blocked = [(rt[j], rt[j + 1]) for j in dropped]
+    last = 0
+    for o in obj:
+        lo, hi = float(o["object_ms"]), float(o["end_ms"])
+        if lo > last + 1400:
+            blocked.append((last + 300, lo - 50))
+        if o["type"] == "spinner":
+            blocked.append((np.nextafter(lo - 20, -np.inf), np.nextafter(hi + 180, np.inf)))
+        last = max(last, hi)
+    blocked.sort()
+    starts = np.array([lo for lo, hi in blocked])
+    ends = np.maximum.accumulate([-np.inf] + [hi for lo, hi in blocked])
 
     def playable(tm):
         keep = (tm[p] >= rt[0]) & (tm <= rt[-1])
         if obj:
-            keep &= (tm[p] >= float(obj[0]["object_ms"])) & (tm <= float(obj[-1]["end_ms"]) + 80)
-            last = 0
-            for o in obj:
-                lo = float(o["object_ms"])
-                hi = float(o["end_ms"])
-                if lo > last + 1400:
-                    keep &= (tm <= last + 300) | (tm[p] >= lo - 50)
-                if o["type"] == "spinner":
-                    keep &= (tm < lo - 20) | (tm[p] > hi + 180)
-                last = max(last, hi)
-        for j in np.nonzero(np.diff(rt) > max(48, 3.5 * np.median(np.diff(rt))))[0]:
-            keep &= (tm <= rt[j]) | (tm[p] >= rt[j + 1])
-        return keep
+            keep &= (tm[p] >= float(obj[0]["object_ms"])) & (tm <= last + 80)
+        return keep & (tm[p] >= ends[np.searchsorted(starts, tm)])
 
-    select &= playable(clock)
     dy = w - w[p]
     movement = length(dy)
-    noise = max(0.8, 0.18 * np.median(movement[select])) if select.any() else 1.0
-    energetic = select & (movement > noise)
+    initial = select & playable(clock)
+    noise = max(0.8, 0.18 * np.median(movement[initial])) if initial.any() else 1.0
+    energetic = initial & (movement > noise)
     require(energetic.sum() >= 50, "Too few moving, well-tracked windows. Check ROI, sync and map")
     a1, b1 = a.calibration or [t[0], np.quantile(t[energetic], 0.35)]
     require(0 <= a1 < b1 <= t[-1] + step, "Calibration bounds must be camera seconds")
@@ -139,10 +205,14 @@ def compute(a):
     if fixed_matrix is not None:
         require(np.isfinite(fixed_matrix).all(), "Matrix values must be finite")
 
+    # A lag candidate may move an endpoint outside the replay or over a dropped sample.
     def solve(lag):
         tm = clock - lag * rate
-        x = pos(tm[train]) - pos(tm[p[train]])
-        y = dy[train]
+        matched = train & playable(tm)
+        if matched.sum() < max(25, 0.80 * train.sum()):
+            return np.inf, None
+        x = pos(tm[matched]) - pos(tm[p[matched]])
+        y = dy[matched]
         A = model(x, y) if fixed_matrix is None else fixed_matrix
         gap = length(x @ A - y)
         return float(np.mean(np.minimum(gap, np.percentile(length(y), 65)))), A
@@ -156,6 +226,7 @@ def compute(a):
     else:
         lag = a.lag_ms
     _, A = solve(lag)
+    require(A is not None, "Lag leaves too few supported calibration windows")
     tm = clock - lag * rate
     xy = pos(tm)
     expected = (xy - xy[p]) @ A
@@ -163,7 +234,7 @@ def compute(a):
     gap = length(res)
     valid = select & playable(tm)
     test = valid & held
-    moving = test & energetic
+    moving = test & (movement > noise)
     require(moving.sum() >= 20, "Insufficient held-out coverage")
     score = 1 - float(np.median(gap[moving])) / max(1e-9, float(np.median(movement[moving])))
     q = expected[moving].ravel()
@@ -180,14 +251,13 @@ def compute(a):
         warn.append("Less than half of the marker positions are reliable.")
     if np.median(window[test]) * 1000 > 150:
         warn.append("Coarse sampling for movement near hits.")
-    # Repeat evaluation with half a frame of timing uncertainty; never refit individual hits.
-    errors = [gap]
-    for sign in [-1, 1]:
-        alt = pos(tm + sign * step * 500 * rate)
-        errors.append(length((alt - alt[p]) @ A - dy))
-    lower = np.min(errors, axis=0)
+    down = np.asarray(r["keys"], int) & 3
+    press = r["t_ms"][(down & ~np.r_[down[0], down[:-1]]) != 0]
+    exposure_count = np.bincount(closest(tm, press), minlength=len(tm))
     targets = rows(data / "jumps.csv")
     matched = []
+    centers = np.full_like(xy, np.nan)
+    ambiguous = 0
     for hit in targets:
         if hit.get("eligible", "1").lower() in ["false", "0", "no"]:
             continue
@@ -195,17 +265,22 @@ def compute(a):
         k = int(closest(tm, ms))
         if not test[k] or abs(tm[k] - ms) > step * 690 * rate:
             continue
+        if exposure_count[k] != 1:
+            ambiguous += 1
+            continue
         center = np.array([float(hit["cx"]), float(hit["cy"])])
+        centers[k] = center
         direction = (center - xy[p[k]]) @ A
-        toward = float(res[k] @ direction / max(length(direction), 1e-6))
+        toward = float(projection(res[k], direction))
         matched.append((k, ms, toward))
     ids = np.array([k for k, ms, u in matched], int)
     # Matched-speed off-click windows separate timing/velocity effects from target proximity.
-    down = np.asarray(r["keys"], int) & 3
-    press = r["t_ms"][(down & ~np.r_[0, down[:-1]]) != 0]
     off = test.copy()
     if len(press):
-        off &= np.abs(tm - press[closest(press, tm)]) > step * 720 * rate
+        margin = step * 720 * rate
+        off &= np.searchsorted(press, tm[p] - margin) == np.searchsorted(
+            press, tm + margin, side="right"
+        )
     controls = []
     paired = []
     by_idx = {}
@@ -230,6 +305,13 @@ def compute(a):
         pool = np.delete(pool, i)
     paired = np.asarray(paired, int)
     controls = np.asarray(controls, int)
+    sensitivity, lower, common = sweep(
+        tm, step, rate, pos, playable, p, A, dy, centers, paired, controls
+    )
+
+    def optional(value):
+        return value if np.isfinite(value) else ""
+
     hits = quantiles(gap[ids])
     ctl = quantiles(gap[controls])
     suggestions = []
@@ -259,7 +341,8 @@ def compute(a):
         "confidence_cutoff": a.confidence,
         "tracked_fraction": good.mean(),
         "median_window_ms": float(1000 * np.median(window[test])),
-        "calibration_windows": int(train.sum()),
+        "calibration_windows": int((train & playable(tm)).sum()),
+        "ambiguous_presses_excluded": ambiguous,
         "holdout": quantiles(gap[test]),
         "held_motion_cosine": similarity,
         "relative_median_improvement": score,
@@ -267,9 +350,8 @@ def compute(a):
         "paired_press": quantiles(gap[paired]),
         "off_press_speed_matched": ctl,
         "paired_difference": quantiles(gap[paired] - gap[controls]),
-        "paired_difference_at_best_half_frame": quantiles(lower[paired] - lower[controls]),
+        "timing_sensitivity": sensitivity,
         "toward_target": quantiles(np.array([v for k, ms, v in matched])),
-        "near_press_best_half_frame": quantiles(lower[ids]),
         "suggested_ms": suggestions,
         "warnings": warn,
     }
@@ -307,7 +389,11 @@ def compute(a):
                     int(held[k]),
                     p[k],
                     *xy[k],
-                    *([*(w[p[k]] + expected[k]), gap[k], lower[k]] if valid[k] else [""] * 4),
+                    *(
+                        [*(w[p[k]] + expected[k]), gap[k], optional(lower[k])]
+                        if valid[k]
+                        else [""] * 4
+                    ),
                 ]
             )
     with (a.out / "presses.csv").open("x", newline="") as f:
@@ -322,12 +408,24 @@ def compute(a):
                 "half_frame_min_px",
                 "control_camera_s",
                 "control_error_px",
+                "common_to_all_shifts",
             ]
         )
         for k, ms, v in matched:
             b = by_idx.get(k)
             ctl = [t[b], gap[b]] if b is not None else ["", ""]
-            out.writerow([ms, t[k], tm[k] - ms, gap[k], v, lower[k], *ctl])
+            out.writerow(
+                [
+                    ms,
+                    t[k],
+                    tm[k] - ms,
+                    gap[k],
+                    optional(v),
+                    optional(lower[k]),
+                    *ctl,
+                    int(k in common),
+                ]
+            )
     text = json.dumps(stat, ensure_ascii=False, indent=2, allow_nan=False)
     (a.out / "motion.json").write_text(text + "\n")
     print(text)

@@ -197,9 +197,9 @@ def stats_for_panel(summary, meta, marker):
         ]:
             part = lattice[key]
             rate = part["off"] / part["n"] if part["n"] else None
-            rows.append((caption, rate, "—" if rate is None else pct(100 * rate)))
-        n = summary["counts"]["pairs"]
-        return "Off-grid cursor steps", f"{n:,} jumps   /   full replay", rows
+            value = "—" if rate is None else f"{part['off']:,}/{part['n']:,}   {pct(100 * rate)}"
+            rows.append((caption, rate, value))
+        return "Off-grid cursor steps", "Full replay   /   off-grid ÷ eligible steps", rows
     items = [
         ("holdout", "All test windows"),
         ("paired_press", "Near presses"),
@@ -243,7 +243,7 @@ def frame_base(a, summary, meta, stats):
     for j, (caption, rate, result) in enumerate(values):
         y = 825 + j * 58
         label(c, 74, y, caption, 24, soft, False, lim=248)
-        label(c, 1033, y + 1, result, 28, violet if rate else soft, True, True, 1, 132)
+        label(c, 1033, y + 1, result, 26, violet if rate else soft, True, True, 1, 292)
     rect(c, 1092, 722, 784, 266, panel, 1, 14)
     label(c, 1122, 769, f"Movement over {meta['median_window_ms']:.0f} ms", 28, lim=490)
     label(c, 1848, 766, "camera pixels", 20, soft, False, align=1)
@@ -305,7 +305,7 @@ def annotate(c, a, meta, stats, stage, time, progress, elapsed, delta):
             c,
             335,
             807 + 58 * n,
-            546,
+            385,
             14,
             (rate or 0) * ease((elapsed - 0.06 * n) / 0.7),
             violet,

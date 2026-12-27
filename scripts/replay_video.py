@@ -320,7 +320,7 @@ def overview(c, meta):
     eligible = meta.get("counts", {}).get("eligible", 0)
     if grid.get("supported"):
         title = "Off-grid cursor steps"
-        suffix = "Full replay"
+        suffix = "Full replay   /   off-grid ÷ eligible steps"
         values = [
             (key, grid[name]["fraction"])
             for key, name in [
@@ -344,12 +344,17 @@ def overview(c, meta):
     label(c, 74, 769, title, 31)
     label(c, 805, 767, suffix, 22, MUTED, width=447, center=True, bold=False)
     span = max([1.0] + [value for _, value in values if value is not None])
+    counts = [grid[name] for name in ("early", "late", "linear")] if grid.get("supported") else []
+    width = 390 if counts else 530
     for j, (name, value) in enumerate(values):
         y = 825 + j * 58
         label(c, 74, y, name, 25, MUTED, bold=False)
-        box(c, 327, y - 17, 530, 14, GRID, 7)
+        box(c, 327, y - 17, width, 14, GRID, 7)
         if value is not None and value > 0:
-            box(c, 327, y - 17, max(3, 530 * value / span), 14, VIOLET, 7)
+            box(c, 327, y - 17, max(3, width * value / span), 14, VIOLET, 7)
+        if counts and value is not None:
+            part = counts[j]
+            label(c, 813, y, f"{part['off']:,}/{part['n']:,}", 22, MUTED, width=152, center=True)
         number = "—" if value is None else f"{value * 100:.1f}%"
         label(c, 961, y, number, 28, VIOLET if value else MUTED, width=168, center=True)
 
