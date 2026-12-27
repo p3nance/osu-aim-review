@@ -57,8 +57,17 @@ The projected field follows persistent changes in robust one-second bins. Its po
 
 ## Report the controls
 
-Compare `paired_press` with `off_press_speed_matched`. Each control ends farther than 0.72 median frame intervals from a press. Controls match speed within 15% or one pixel per nominal interval, whichever is larger. Durations differ by up to 18 ms and directions by up to 60°. Each control is used once. Report the number of pairs and the median of `paired_difference`. That value can differ from the difference of the two medians.
+Start with `near_press` for eligible held-out movements. Each accepted exposure is within 0.69 median camera intervals of the key time and has exactly one associated rising action event. `ambiguous_presses_excluded` counts candidate presses rejected at this last check. Windows that span a lost marker, a long sample gap, a break or a spinner are excluded. Calibration rejects lag candidates that leave fewer than 25 or less than 80% of the original training windows.
 
-`paired_difference_at_best_half_frame` is a sensitivity check using the minimum gap at shifts of zero and ±half a frame for each window. Never apply those individual shifts to the video. Windows can overlap and controls can contain assistance too. Avoid generalizing from these samples to other players.
+Compare `paired_press` with `off_press_speed_matched`. Each control window, including a margin of 0.72 median frame intervals on both sides, must be free of presses at nominal alignment. Controls match projected speed within 15% or one camera pixel per nominal window, whichever is larger. Durations differ by up to 18 ms and directions by up to 60°. Each control is used once. Windows can overlap and controls can contain assistance too. Report the number of pairs and the median of `paired_difference`. That value can differ from the difference of the two medians.
+
+## Does the direction survive a clock shift?
+
+Inspect `motion.json` → `timing_sensitivity`. The script adds 0, ±5 ms and ±half a median camera interval to the replay lookup time, combining identical shifts. Each shift is in real milliseconds and is multiplied by `map_rate` before adding it to the aligned map time. A positive shift samples the replay later. All scenarios reuse the same camera exposures, target assignments, controls and transform.
+
+- Report `nominal_pairs` and `common_pairs`. The second set requires support for both windows and a defined target direction at every shift. Find those rows using `common_to_all_shifts` in `presses.csv`. Compare scenarios to their own zero-shift row. Top-level `toward_target` includes unpaired presses.
+- `paired_difference` measures the press gap minus its control gap. `toward_target` projects replay displacement minus marker displacement onto the direction from the replay start point of that window to the circle centre, in camera pixels. Direction can reverse while the distance stays large.
+- Each `*_sign` summarizes the scenario medians. `touches_or_crosses_zero` leaves the sign unresolved. `unavailable` means there were no common pairs. A consistent sign only describes the tested alignments. Wider clock uncertainty, rotation and parallax can still dominate the result.
+- This replaces the old per-window best-shift summaries. The CSV column `half_frame_min_px` is a local lower bound over the three half-frame checks, unavailable if a check lacks coverage. Never use it to retime the video or choose an alignment for each movement.
 
 Decode the entire MP4 and inspect a fast movement and the freeze. Compare the gap on the hold to `error_px` in the selected row of `presses.csv`. The default hold also reports the difference between camera frame time and key time in map milliseconds.

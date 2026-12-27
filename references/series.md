@@ -23,7 +23,7 @@ Create a local `playlist.json` with an ordered array. Paths are relative to the 
 
 Each `analysis` directory must contain the matching `summary.json`. Check that each clip and analysis belong together. Only `clip` and `analysis` are required. The default title is the play number. Optional predictions are `on`, `off` or `uncertain`. Omit the prediction if none was made.
 
-For a blind review, save the predictions before checking score labels. To include a reveal, make a copy of the manifest and add a short `result` string to each verified play, such as `"result": "AA · Maple V3 · 0.10"`. The assembler displays the supplied text verbatim. A missing result stays unknown. Do not infer settings from motion.
+For a blind review, freeze the predictions before the reveal. Follow [blind evaluation](evaluation.md) to score a separate roster by neutral ID. Keep the original manifest. To include an authorized reveal, add a short `result` string to each verified play in a copy, such as `"result": "AA enabled"`. The assembler displays the supplied text verbatim. A missing result stays unknown. Do not infer settings from motion.
 
 ```sh
 python scripts/series_video.py --manifest playlist.json --out outputs/series.mp4

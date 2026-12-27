@@ -38,7 +38,8 @@ The output directory of the selected command becomes `--analysis` for later step
 
 - Blind mode assumes base geometry and 1× speed. Apply `--hr`, `--ez`, `--cs` (effective circle size) or `--rate` (map seconds per real second) only when known independently. At 1.5×, 150 ms of map time lasts 100 ms on camera.
 - Normal mode handles HR, EZ, DT, NC, HT, DC and DA settings. Unsupported transforms can disable target measurements. Check orientation, scale and object positions in the game capture. Stacking near slider tails is approximate. Split checks at pauses and cuts.
-- In normal mode, a saved Morasooma `AA` flag triggers an assisted-input warning. An export can omit that flag. Treat an absent label as unknown until independently confirmed. A replay records the client’s processed coordinates.
+- In normal mode, a saved `AA` flag triggers a warning. Relax, Autoplay and Autopilot flags also trigger a warning, including in legacy bitmasks. These flags describe different input or playback modes. Never group them all as aim assist. An export can omit a flag. Treat an absent label as unknown until independently confirmed.
+- A replay contains processed coordinates. Count duplicate timestamps and gaps over 40 map ms before interpreting a change of direction. Where independent clocks are available, compare elapsed time throughout the play. Split or exclude intervals around stalls. Record the exclusion rule before looking for flags. A gap in the replay cannot tell you why the clock changed.
 
 ## What the files measure
 
@@ -69,11 +70,22 @@ For each sample, multiply the change in position by viewport height divided by 4
 
 | Window | End of a step, in map time |
 | --- | --- |
-| `early` | 20–60 ms after the first circle |
-| `late` | Final 40 ms before the second circle |
+| `early` | From 20 ms after the first circle up to, but excluding, 60 ms |
+| `late` | Final 40 ms before the second circle, excluding its timestamp |
+| `exit` | From inside or on the first circle to outside it |
+| `entry` | From outside the second circle to inside or on it |
 | `linear` | First pass of a simple straight slider, excluding the first 20 and last 16 ms, with at least three samples |
 
-The grid uses the object clock independently of click matching. Interpolation, scaling, input filters and client versions can change these proportions. Compare runs on the same device and client. A percentage describes steps and says nothing by itself about the probability of assistance.
+The grid uses the object clock independently of click matching. Both endpoints of a crossing must be between the two object times, inclusive. Crossings can repeat and overlap clock windows. Do not sum those counts. Interpolation, scaling, input filters and client versions can change these proportions. Compare runs on the same device and client. A percentage describes steps and says nothing by itself about the probability of assistance.
+
+### Audit a grid result
+
+With `--mouse-grid` and usable map geometry, `grid.csv` lists the observed steps in the baseline, qualifying jumps and linear slider windows. `sample_index` is the zero-based data row in `replay.csv` at the end of the step. `jump_object_index` is the one-based destination row in `objects.csv`, or zero outside a jump. `residual_px` is the larger of the two axis distances to the nearest integer. The baseline includes smaller steps and uses a tighter tolerance than the `off` column. Use `preplay_within_001` for that check.
+
+1. If `mouse_grid.supported` is false, stop at the baseline. The trace remains available to diagnose an unsuitable viewport or missing lead-in.
+2. Compare `early` and `late` fractions with `late_minus_early_per_jump`. The latter gives each jump with both windows one vote. Report `paired_jumps`. A missing statistic means no comparison. A fraction difference of 0.10 is ten percentage points.
+3. Inspect `same_length_60_90px` for steps of at least 60 and under 90 screen pixels. This fixed band is a sensitivity check. It cannot equalize speed, especially when sample intervals vary. Check `dt_ms`, report small counts, and keep the full result visible.
+4. Check exit, entry and slider windows alongside manual controls. A strong difference in one capture setup needs replication on other setups. Avoid treating hundreds of adjacent steps as independent attempts.
 
 ### Tablet
 
